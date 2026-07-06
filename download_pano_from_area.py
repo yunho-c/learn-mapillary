@@ -1,10 +1,17 @@
-import requests
 import math
 import os
+from typing import Annotated
 
-ACCESS_TOKEN = 'YOUR_MAPILLARY_CLIENT_TOKEN'
+import requests
+import typer
 
-def get_bbox(lat, lon, radius_meters):
+app = typer.Typer(
+    help="A CLI tool to bulk-download Mapillary 360-degree panoramas within a specified radius.",
+    add_completion=False
+)
+
+def get_bbox(lat: float, lon: float, radius_meters: int) -> str:
+    """Calculates a bounding box around a center coordinate."""
     # 1 degree of latitude is roughly 111,111 meters
     lat_offset = radius_meters / 111111.0
     lon_offset = radius_meters / (111111.0 * math.cos(math.radians(lat)))
@@ -14,39 +21,63 @@ def get_bbox(lat, lon, radius_meters):
     max_lon = lon + lon_offset
     max_lat = lat + lat_offset
     
-    # Mapillary expects: min_lon, min_lat, max_lon, max_lat
     return f"{min_lon},{min_lat},{max_lon},{max_lat}"
 
-def download_mapillary_panoramas(lat, lon, radius=100):
+@app.command()
+def fetch(
+    lat: Annotated[float, typer.Argument(help="Latitude of the center point")],
+    lon: Annotated[float, typer.Argument(help="Longitude of the center point")],
+    token: Annotated[str, typer.Option(
+        "--token", "-t",
+        envvar="MAPILLARY_TOKEN",
+        help="Mapillary API Client Token. Can also be set via MAPILLARY_TOKEN env var."
+    )],
+    radius: Annotated[int, typer.Option(
+        "--radius", "-r",
+        help="Radius around the center point in meters"
+    )] = 100,
+    output_dir: Annotated[str, typer.Option(
+        "--output", "-o",
+        help="Directory path to save the panoramas"
+    )] = "mapillary_downloads"
+):
+    """
+    Fetches 360-degree panoramas from Mapillary.
+    """
     bbox = get_bbox(lat, lon, radius)
-    
-    # Using is_pano=true ensures we only grab 360-degree spherical images
-    # thumb_2048_url is widely accessible; thumb_original_url may require elevated API permissions
     url = f"https://graph.mapillary.com/images?bbox={bbox}&is_pano=true&fields=id,thumb_2048_url&limit=2000"
     
-    headers = {'Authorization': f'OAuth {ACCESS_TOKEN}'}
+    headers = {'Authorization': f'OAuth {token}'}
+    
+    typer.secho(f"🔍 Searching for panoramas within {radius}m of ({lat}, {lon})...", fg=typer.colors.CYAN)
     response = requests.get(url, headers=headers)
-    data = response.json()
     
-    if 'data' not in data:
-        print("Error fetching data:", data)
-        return
+    if response.status_code != 200:
+        typer.secho(f"❌ Error fetching data from Mapillary: {response.text}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
         
-    images = data['data']
-    print(f"Found {len(images)} panoramas within a {radius}m radius.")
+    data = response.json()
+    images = data.get('data', [])
     
-    output_dir = 'mapillary_downloads'
+    if not images:
+        typer.secho("⚠️ No 360-degree panoramas found in this bounding box.", fg=typer.colors.YELLOW)
+        raise typer.Exit()
+        
+    typer.secho(f"✅ Found {len(images)} panoramas! Starting download...", fg=typer.colors.GREEN)
     os.makedirs(output_dir, exist_ok=True)
     
-    for img in images:
-        img_id = img['id']
-        img_url = img.get('thumb_2048_url') 
-        
-        if img_url:
-            print(f"Downloading {img_id}.jpg...")
-            img_data = requests.get(img_url).content
-            with open(os.path.join(output_dir, f"{img_id}.jpg"), 'wb') as f:
-                f.write(img_data)
+    with typer.progressbar(images, label="Downloading") as progress:
+        for img in progress:
+            img_id = img['id']
+            img_url = img.get('thumb_2048_url') 
+            
+            if img_url:
+                img_data = requests.get(img_url).content
+                file_path = os.path.join(output_dir, f"{img_id}.jpg")
+                with open(file_path, 'wb') as f:
+                    f.write(img_data)
+                    
+    typer.secho(f"\n🎉 All downloads complete. Saved to './{output_dir}/'", fg=typer.colors.GREEN)
 
-# Example: 100m radius around Balboa Park
-download_mapillary_panoramas(lat=32.7341, lon=-117.1445, radius=100)
+if __name__ == "__main__":
+    app()
