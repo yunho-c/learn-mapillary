@@ -23,7 +23,7 @@ def get_bbox(lat: float, lon: float, radius_meters: int) -> str:
     
     return f"{min_lon},{min_lat},{max_lon},{max_lat}"
 
-@app.command()
+@app.command(context_settings={"ignore_unknown_options": True})
 def fetch(
     lat: Annotated[float, typer.Argument(help="Latitude of the center point")],
     lon: Annotated[float, typer.Argument(help="Longitude of the center point")],
